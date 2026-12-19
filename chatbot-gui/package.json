@@ -38,7 +38,7 @@
   "scripts": {
     "start": "react-scripts start",
     "build": "react-scripts build",
-    "test": "react-scripts test",
+    "test": "react-scripts test --resolver ./scripts/jest-resolver.cjs",
     "eject": "react-scripts eject"
   },
   "eslintConfig": {
