@@ -3,6 +3,7 @@ import hmac
 import os
 from pathlib import Path
 from urllib.parse import urlsplit
+from typing import Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
@@ -23,11 +24,43 @@ class SetupCredentials(LoginCredentials):
     password: str = Field(min_length=8, max_length=1024)
 
 
+class RegistrationCredentials(LoginCredentials):
+    password: str = Field(min_length=8, max_length=1024)
+
+
+class GoogleCredentials(BaseModel):
+    credential: str = Field(min_length=1, max_length=16384)
+    setup_code: Optional[str] = Field(default=None, max_length=1024)
+
+
+class RegistrationSettings(BaseModel):
+    mode: Literal['public', 'restricted', 'closed']
+    emails: list[str] = Field(default_factory=list, max_length=1000)
+    domains: list[str] = Field(default_factory=list, max_length=1000)
+
+
+def verify_google_identity(credential, client_id):
+    from google.auth.transport import requests
+    from google.auth.exceptions import GoogleAuthError, TransportError
+    from google.oauth2 import id_token
+
+    try:
+        identity = id_token.verify_oauth2_token(credential, requests.Request(), client_id)
+    except TransportError as error:
+        raise HTTPException(503, 'Google sign-in is temporarily unavailable') from error
+    except GoogleAuthError as error:
+        raise ValueError('Invalid Google identity') from error
+    if identity.get('email_verified') is not True or not identity.get('email') or not identity.get('sub'):
+        raise ValueError('Google identity has no verified email')
+    return identity
+
+
 def create_app():
     app = FastAPI(title="OwnChat")
     data_dir = Path(os.environ.get("OWNCHAT_DATA_DIR", "data"))
     setup_code = os.environ.get("OWNCHAT_SETUP_CODE", "")
     secure_cookie = os.environ.get("OWNCHAT_SECURE_COOKIE", "false").lower() == "true"
+    google_client_id = os.environ.get("OWNCHAT_GOOGLE_CLIENT_ID", "")
     # Delay opening the database until this deployment handles its first request.
     store = None
 
@@ -42,21 +75,24 @@ def create_app():
         if origin and urlsplit(origin).netloc != request.headers.get("host"):
             raise HTTPException(403, "Cross-origin authentication is not allowed")
 
-    def begin_session(request, response):
+    def begin_session(request, response, account):
         database().revoke(request.cookies.get(COOKIE_NAME))
         response.set_cookie(
-            COOKIE_NAME, database().create_session(), max_age=SESSION_LIFETIME,
+            COOKIE_NAME, database().create_session(account[0]), max_age=SESSION_LIFETIME,
             httponly=True, secure=secure_cookie, samesite="strict", path="/",
         )
-        return {"role": "admin"}
+        return {"role": account[1]}
 
     @app.get("/api/auth/status")
     def auth_status(request: Request):
-        authenticated = database().authenticated(request.cookies.get(COOKIE_NAME))
+        account = database().authenticated(request.cookies.get(COOKIE_NAME))
         return {
             "initialized": database().initialized(),
-            "authenticated": authenticated,
-            "role": "admin" if authenticated else None,
+            "authenticated": bool(account),
+            "role": account[1] if account else None,
+            "account_id": account[0] if account else None,
+            "signup_mode": database().registration()["mode"],
+            "google_client_id": google_client_id or None,
         }
 
     @app.post("/api/auth/setup")
@@ -66,16 +102,55 @@ def create_app():
             raise HTTPException(409, "The administrator has already been registered")
         if not setup_code or not hmac.compare_digest(credentials.setup_code.encode(), setup_code.encode()):
             raise HTTPException(403, "Invalid setup code")
-        if not database().claim(credentials.email, credentials.password):
+        account = database().claim(credentials.email, credentials.password)
+        if not account:
             raise HTTPException(409, "The administrator has already been registered")
-        return begin_session(request, response)
+        return begin_session(request, response, account)
 
     @app.post("/api/auth/login")
     def login(credentials: LoginCredentials, request: Request, response: Response):
         require_same_origin(request)
-        if not database().verify(credentials.email, credentials.password):
+        account = database().verify(credentials.email, credentials.password)
+        if not account:
             raise HTTPException(401, "Invalid email or password")
-        return begin_session(request, response)
+        return begin_session(request, response, account)
+
+    def register_account(email, password=None, google_sub=None, hosted_domain=None):
+        try:
+            account = database().register(email, password, google_sub, hosted_domain)
+        except PermissionError as error:
+            raise HTTPException(403, str(error)) from error
+        if not account:
+            raise HTTPException(409, 'An account already exists for this email')
+        return account
+
+    @app.post("/api/auth/register")
+    def register(credentials: RegistrationCredentials, request: Request, response: Response):
+        require_same_origin(request)
+        return begin_session(request, response, register_account(credentials.email, credentials.password))
+
+    @app.post("/api/auth/google")
+    def google_login(credentials: GoogleCredentials, request: Request, response: Response):
+        require_same_origin(request)
+        if not google_client_id:
+            raise HTTPException(503, 'Google sign-in is not configured')
+        try:
+            identity = verify_google_identity(credentials.credential, google_client_id)
+        except ValueError as error:
+            raise HTTPException(401, 'Invalid Google identity') from error
+        if credentials.setup_code is not None:
+            if database().initialized():
+                raise HTTPException(409, 'The administrator has already been registered')
+            if not setup_code or not hmac.compare_digest(credentials.setup_code.encode(), setup_code.encode()):
+                raise HTTPException(403, 'Invalid setup code')
+            account = database().claim(identity['email'], google_sub=identity['sub'])
+            if not account:
+                raise HTTPException(409, 'The administrator has already been registered')
+        else:
+            account = database().verify_google(identity['sub'])
+            if not account:
+                account = register_account(identity['email'], google_sub=identity['sub'], hosted_domain=identity.get('hd'))
+        return begin_session(request, response, account)
 
     @app.post("/api/auth/logout")
     def logout(request: Request, response: Response):
@@ -84,11 +159,34 @@ def create_app():
         response.delete_cookie(COOKIE_NAME, path="/", httponly=True, secure=secure_cookie, samesite="strict")
         return {"authenticated": False}
 
+    def require_admin(request):
+        account = database().authenticated(request.cookies.get(COOKIE_NAME))
+        if not account:
+            raise HTTPException(401, "Administrator authentication is required")
+        if account[1] != "admin":
+            raise HTTPException(403, "Administrator access is required")
+
     @app.get("/api/admin/status")
     def admin_status(request: Request):
-        if not database().authenticated(request.cookies.get(COOKIE_NAME)):
-            raise HTTPException(401, "Administrator authentication is required")
+        require_admin(request)
         return {"role": "admin"}
+
+    @app.get("/api/admin/registration")
+    def registration_status(request: Request):
+        require_admin(request)
+        return database().registration()
+
+    @app.post("/api/admin/registration")
+    def registration_settings(settings: RegistrationSettings, request: Request):
+        require_admin(request)
+        require_same_origin(request)
+        emails = sorted(set(email.strip().casefold() for email in settings.emails if email.strip()))
+        domains = sorted(set(domain.strip().lower().lstrip('@') for domain in settings.domains if domain.strip()))
+        if any(email.count('@') != 1 or not all(email.split('@')) for email in emails):
+            raise HTTPException(422, 'Enter valid allowed email addresses')
+        if any(not domain or '@' in domain or '/' in domain or ' ' in domain for domain in domains):
+            raise HTTPException(422, 'Enter valid allowed domains')
+        return database().set_registration(settings.mode, emails, domains)
 
     static_root = Path(os.environ.get("OWNCHAT_STATIC_DIR", Path(__file__).parent / "static")).resolve()
 
@@ -99,7 +197,7 @@ def create_app():
         file_path = (static_root / client_path).resolve()
         if static_root in file_path.parents and file_path.is_file():
             return FileResponse(file_path)
-        if client_path and client_path not in {"admin", "login", "chat", "chatbot"}:
+        if client_path and client_path not in {"admin", "login", "register", "chat", "chatbot"}:
             raise HTTPException(404)
         index = static_root / "index.html"
         if not index.is_file():

@@ -6,6 +6,7 @@ services:
     restart: unless-stopped
     environment:
       OWNCHAT_SETUP_CODE: "${OWNCHAT_SETUP_CODE:?Set a unique initial setup code}"
+      OWNCHAT_GOOGLE_CLIENT_ID: "${OWNCHAT_GOOGLE_CLIENT_ID:-}"
       OWNCHAT_SECURE_COOKIE: "${OWNCHAT_SECURE_COOKIE:-false}"
     volumes:
       - ownchat-data:/app/data

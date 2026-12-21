@@ -58,3 +58,15 @@
 .ownchat-panel [role="alert"] { color: #a03131; }
 .ownchat-panel a { color: #216a51; }
 .ownchat-panel :focus-visible { outline: 3px solid #72ac9a; outline-offset: 2px; }
+
+.registration-options { border: 0; padding: 0; display: grid; gap: 10px; }
+.registration-options legend { font-weight: 700; margin-bottom: 10px; }
+.ownchat-panel .registration-option {
+  display: flex; align-items: flex-start; gap: 12px; padding: 14px;
+  border: 1px solid #d6e0db; border-radius: 8px; cursor: pointer;
+}
+.ownchat-panel .registration-option:has(:checked) { border-color: #216a51; background: #f3f6f5; }
+.ownchat-panel .registration-option input { width: auto; margin-top: 5px; }
+.registration-option small { display: block; font-weight: 400; color: #53665e; }
+.ownchat-panel textarea { box-sizing: border-box; width: 100%; min-height: 76px; border: 1px solid #b3c4b9; border-radius: 8px; padding: 10px; font: inherit; }
+.google-signin { margin: 16px 0; }

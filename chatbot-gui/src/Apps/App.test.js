@@ -1,10 +1,9 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import App from './App';
 
-jest.mock('../views/ChatBot/ChatBot', () => () => <h1>Legacy chat</h1>);
 jest.mock('@react-oauth/google', () => ({
   GoogleOAuthProvider: ({ children }) => children,
-  GoogleLogin: () => <button>Sign in with Google</button>,
+  GoogleLogin: ({ onError }) => <button onClick={onError}>Sign in with Google</button>,
 }));
 
 beforeEach(() => {
@@ -39,4 +38,26 @@ test('shows the admin workspace only with a server-authenticated administrator',
   fetch.mockImplementation(() => response({ initialized: true, authenticated: true, role: 'admin' }));
   render(<App />);
   expect(await screen.findByRole('heading', { name: /ownchat administration/i })).toBeInTheDocument();
+});
+
+test('administrator sees explained registration choices', async () => {
+  fetch.mockImplementation(path => response(path === '/api/admin/registration'
+    ? { mode: 'closed', emails: [], domains: [] }
+    : { initialized: true, authenticated: true, role: 'admin' }));
+  render(<App />);
+  expect(await screen.findByRole('radio', { name: /public registration/i })).toBeInTheDocument();
+  expect(screen.getByRole('radio', { name: /restricted registration/i })).toBeInTheDocument();
+  expect(screen.getByRole('radio', { name: /closed registration/i })).toBeChecked();
+});
+
+
+test('restricted registration offers Google only and explains existing password login', async () => {
+  window.history.replaceState({}, '', '/register');
+  fetch.mockImplementation(() => response({ initialized: true, authenticated: false, signup_mode: 'restricted', google_client_id: 'test-client' }));
+  render(<App />);
+  const google = await screen.findByRole('button', { name: /sign in with google/i });
+  expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
+  expect(screen.getByText(/existing accounts can still sign in with their password/i)).toBeInTheDocument();
+  fireEvent.click(google);
+  expect(screen.getByRole('alert')).toHaveTextContent(/google sign-in failed/i);
 });
