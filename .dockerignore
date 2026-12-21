@@ -1,0 +1,12 @@
+.git
+.agents
+**/node_modules
+**/build
+**/__pycache__
+**/.env
+**/.env.*
+**/data
+chatbot-server/docs
+chatbot-server/vector_store
+chatbot-server/all-doc.md
+verification

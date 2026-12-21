@@ -1,24 +1,14 @@
-version: "3.8"
-
 services:
-  frontend:
-    build:
-      context: ./chatbot-gui
-      dockerfile: Dockerfile
+  ownchat:
+    build: .
     ports:
-      - "3000:80"
+      - "3000:3035"
     restart: unless-stopped
-    env_file:
-      - REACT_APP_BACKEND_URL=http://backend:3035 # 使用容器名称访问后端
-    depends_on:
-      - backend
+    environment:
+      OWNCHAT_SETUP_CODE: "${OWNCHAT_SETUP_CODE:?Set a unique initial setup code}"
+      OWNCHAT_SECURE_COOKIE: "${OWNCHAT_SECURE_COOKIE:-false}"
+    volumes:
+      - ownchat-data:/app/data
 
-  backend:
-    build:
-      context: ./chatbot-server
-      dockerfile: Dockerfile
-    ports:
-      - "3035:3035" # 后端服务
-    restart: unless-stopped
-    env_file:
-      - ./chatbot-server/.env
+volumes:
+  ownchat-data:

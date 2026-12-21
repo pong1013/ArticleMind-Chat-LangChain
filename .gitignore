@@ -34,3 +34,8 @@ __pycache__/
 *.pyo
 *.pyd
 .agents/setup/
+
+# OwnChat local runtime and frontend build
+/data/
+/chatbot-server/data/
+/chatbot-gui/build/
