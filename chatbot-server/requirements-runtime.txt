@@ -7,3 +7,6 @@ langchain-google-genai==4.6.1
 langchain-anthropic==1.9.2
 langchain-groq==1.2.1
 langchain-ollama==1.2.0
+python-multipart==0.0.20
+pypdf==6.21.4
+python-docx==1.2.0

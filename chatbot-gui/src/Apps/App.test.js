@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import App from './App';
+import KnowledgeSettings from './KnowledgeSettings';
 
 jest.mock('@react-oauth/google', () => ({
   GoogleOAuthProvider: ({ children }) => children,
@@ -145,4 +146,80 @@ test('out-of-order model saves preserve both credentials and disable templates u
   expect(await screen.findByText('Chat model connection successful.')).toBeInTheDocument();
   fireEvent.click(template);
   expect(screen.queryByText('Chat model connection successful.')).not.toBeInTheDocument();
+});
+
+test('administrator adds a knowledge source and retries failed setup', async () => {
+  const source = { id: 1, name: 'notes.txt', kind: 'file', size: 5 };
+  const failed = { status: 'failed', stage: 'embedding', progress: 40, error: 'Setup failed during embedding.', active_version: 1 };
+  let sources = [];
+  let setup = failed;
+  fetch.mockImplementation((path, options) => {
+    if (path === '/api/admin/knowledge/files') {
+      sources = [source];
+      return response(source);
+    }
+    if (path === '/api/admin/knowledge/setup' && options?.method === 'POST') {
+      setup = { status: 'ready', stage: 'ready', progress: 100, error: null, active_version: 2 };
+      return response(setup);
+    }
+    if (path === '/api/admin/knowledge') return response({ sources, setup });
+    if (path === '/api/admin/registration') return response({ mode: 'closed', emails: [], domains: [] });
+    return response({ initialized: true, authenticated: true, role: 'admin' });
+  });
+  render(<App />);
+  expect(await screen.findByText(/setup failed during embedding/i)).toBeInTheDocument();
+  expect(screen.getByText(/active version 1/i)).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Knowledge file'), { target: { files: [new File(['notes'], 'notes.txt')] } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add file' }));
+  expect(await screen.findByText('notes.txt')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry setup' }));
+  expect(await screen.findByText(/active version 2/i)).toBeInTheDocument();
+  expect(screen.getByRole('progressbar')).toHaveValue(100);
+});
+
+
+test('a failed Knowledge Base preview does not display the previous answer', async () => {
+  const setup = { status: 'ready', stage: 'ready', progress: 100, error: null, active_version: 1 };
+  fetch.mockImplementation((path, options) => {
+    if (path === '/api/admin/knowledge/test') {
+      if (JSON.parse(options.body).question === 'First question') {
+        return response({ answer: 'First answer', active_version: 1, sources: ['notes.txt'] });
+      }
+      return Promise.resolve({ ok: false, json: async () => ({ detail: 'Preview failed.' }) });
+    }
+    return response({ sources: [], setup });
+  });
+  render(<KnowledgeSettings />);
+  const question = await screen.findByLabelText('Test question');
+  fireEvent.change(question, { target: { value: 'First question' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Test active Knowledge Base' }));
+  expect(await screen.findByText('First answer')).toBeInTheDocument();
+  fireEvent.change(question, { target: { value: 'Second question' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Test active Knowledge Base' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Preview failed.');
+  expect(screen.queryByText('First answer')).not.toBeInTheDocument();
+});
+
+
+test('successful setup polling preserves a preview error', async () => {
+  jest.useFakeTimers();
+  try {
+    const running = { status: 'running', stage: 'embedding', progress: 40, error: null, active_version: 1 };
+    fetch.mockImplementation(path => {
+      if (path === '/api/admin/knowledge/setup') return response({ ...running, progress: 65 });
+      if (path === '/api/admin/knowledge/test') {
+        return Promise.resolve({ ok: false, json: async () => ({ detail: 'Preview unavailable.' }) });
+      }
+      return response({ sources: [], setup: running });
+    });
+    render(<KnowledgeSettings />);
+    fireEvent.change(await screen.findByLabelText('Test question'), { target: { value: 'Question' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Test active Knowledge Base' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Preview unavailable.');
+    await act(async () => jest.advanceTimersByTime(750));
+    expect(screen.getByRole('progressbar')).toHaveValue(65);
+    expect(screen.getByRole('alert')).toHaveTextContent('Preview unavailable.');
+  } finally {
+    jest.useRealTimers();
+  }
 });

@@ -1,4 +1,5 @@
 """OwnChat server. The installation can start before any AI model is configured."""
+from contextlib import asynccontextmanager
 import hmac
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from pydantic import BaseModel, Field
 
 from services.auth_service import AuthStore, SESSION_LIFETIME
-from services import model_service
+from services import knowledge_service, model_service
 
 COOKIE_NAME = "ownchat_session"
 
@@ -59,8 +60,14 @@ def verify_google_identity(credential, client_id):
 
 
 def create_app():
-    app = FastAPI(title="OwnChat")
     data_dir = Path(os.environ.get("OWNCHAT_DATA_DIR", "data"))
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        knowledge_service.KnowledgeStore(data_dir).recover()
+        yield
+
+    app = FastAPI(title="OwnChat", lifespan=lifespan)
     setup_code = os.environ.get("OWNCHAT_SETUP_CODE", "")
     secure_cookie = os.environ.get("OWNCHAT_SECURE_COOKIE", "false").lower() == "true"
     google_client_id = os.environ.get("OWNCHAT_GOOGLE_CLIENT_ID", "")
@@ -196,6 +203,8 @@ def create_app():
         if request.url.path.startswith('/api/admin/models'):
             # Validation errors may contain raw submitted credentials in their input fields.
             return JSONResponse({'detail': 'Check the model configuration fields.'}, status_code=422)
+        if request.url.path.startswith('/api/admin/knowledge'):
+            return JSONResponse({'detail': 'Check the submitted knowledge source or question.'}, status_code=422)
         return await request_validation_exception_handler(request, error)
 
     @app.get('/api/admin/models')
@@ -229,6 +238,124 @@ def create_app():
             # Provider exceptions can include authorization headers, API keys or complete URLs.
             raise HTTPException(502, 'Model connection failed. Check the provider, model ID, credentials and service availability.') from None
         return {'ok': True}
+
+    def knowledge():
+        return knowledge_service.KnowledgeStore(data_dir)
+
+    class SourceURL(BaseModel):
+        url: str = Field(min_length=1, max_length=2048)
+
+    class KnowledgeQuestion(BaseModel):
+        question: str = Field(min_length=1, max_length=4000)
+
+    def mutate_source(operation):
+        try:
+            return operation()
+        except KeyError:
+            raise HTTPException(404, 'Knowledge source was not found.') from None
+        except knowledge_service.KnowledgeError as error:
+            raise HTTPException(422, str(error)) from None
+
+    async def read_upload(request):
+        # Limit the whole request before multipart parsing can allocate disk space.
+        limit = knowledge_service.MAX_SOURCE_BYTES + 64 * 1024
+        chunks = bytearray()
+        async for chunk in request.stream():
+            if len(chunks) + len(chunk) > limit:
+                raise HTTPException(413, 'Document is too large. Maximum file size is 10 MiB.')
+            chunks.extend(chunk)
+        async def receive():
+            return {'type': 'http.request', 'body': bytes(chunks), 'more_body': False}
+        bounded = Request(request.scope, receive)
+        try:
+            form = await bounded.form(max_files=1, max_fields=0)
+        except Exception:
+            raise HTTPException(422, 'Upload one document using the file field.') from None
+        try:
+            file = form.get('file')
+            if not getattr(file, 'filename', None):
+                raise HTTPException(422, 'Upload a document using the file field.')
+            data = await file.read(knowledge_service.MAX_SOURCE_BYTES + 1)
+            if len(data) > knowledge_service.MAX_SOURCE_BYTES:
+                raise HTTPException(413, 'Document is too large. Maximum file size is 10 MiB.')
+            try:
+                return knowledge_service.file_source(file.filename, data)
+            except knowledge_service.KnowledgeError as error:
+                raise HTTPException(422, str(error)) from None
+        finally:
+            await form.close()
+
+    @app.get('/api/admin/knowledge')
+    def knowledge_status(request: Request):
+        require_admin(request)
+        return knowledge().public()
+
+    @app.post('/api/admin/knowledge/files')
+    async def add_file(request: Request):
+        require_admin(request)
+        require_same_origin(request)
+        source = await read_upload(request)
+        return mutate_source(lambda: knowledge().save_source(*source))
+
+    @app.put('/api/admin/knowledge/files/{source_id}')
+    async def replace_file(source_id: int, request: Request):
+        require_admin(request)
+        require_same_origin(request)
+        source = await read_upload(request)
+        return mutate_source(lambda: knowledge().save_source(*source, source_id=source_id))
+
+    @app.post('/api/admin/knowledge/urls')
+    def add_url(source: SourceURL, request: Request):
+        require_admin(request)
+        require_same_origin(request)
+        return mutate_source(lambda: knowledge().save_source(knowledge_service.public_url(source.url), 'url'))
+
+    @app.put('/api/admin/knowledge/urls/{source_id}')
+    def replace_url(source_id: int, source: SourceURL, request: Request):
+        require_admin(request)
+        require_same_origin(request)
+        return mutate_source(lambda: knowledge().save_source(
+            knowledge_service.public_url(source.url), 'url', source_id=source_id))
+
+    @app.delete('/api/admin/knowledge/sources/{source_id}')
+    def delete_source(source_id: int, request: Request):
+        require_admin(request)
+        require_same_origin(request)
+        mutate_source(lambda: knowledge().delete_source(source_id))
+        return {'ok': True}
+
+    @app.get('/api/admin/knowledge/setup')
+    def setup_progress(request: Request):
+        require_admin(request)
+        return knowledge().status()
+
+    @app.post('/api/admin/knowledge/setup', status_code=202)
+    def start_knowledge_setup(request: Request):
+        require_admin(request)
+        require_same_origin(request)
+        store = knowledge()
+        if store.status()['status'] == 'running':
+            raise HTTPException(409, 'Setup is already running.')
+        chat, embedding = model_service.ModelStore(data_dir).pair()
+        if chat is None or embedding is None:
+            raise HTTPException(422, 'Save both chat and embedding models before setup.')
+        try:
+            return store.begin_setup(chat, embedding)
+        except RuntimeError as error:
+            raise HTTPException(409, str(error)) from None
+        except knowledge_service.KnowledgeError as error:
+            raise HTTPException(422, str(error)) from None
+
+    @app.post('/api/admin/knowledge/test')
+    def test_knowledge(question: KnowledgeQuestion, request: Request):
+        require_admin(request)
+        require_same_origin(request)
+        try:
+            return knowledge().answer(question.question)
+        except knowledge_service.KnowledgeError as error:
+            raise HTTPException(422, str(error)) from None
+        except Exception:
+            raise HTTPException(502, 'Knowledge Base test failed. Check active model availability.') from None
 
     static_root = Path(os.environ.get("OWNCHAT_STATIC_DIR", Path(__file__).parent / "static")).resolve()
 

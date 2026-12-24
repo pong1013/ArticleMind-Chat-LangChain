@@ -3,6 +3,7 @@ import { BrowserRouter, Link, Navigate, Route, Routes, useNavigate, useLocation 
 import { GoogleOAuthProvider, GoogleLogin } from '@react-oauth/google';
 import './App.css';
 import ModelSettings from './ModelSettings';
+import KnowledgeSettings from './KnowledgeSettings';
 
 async function request(path, payload) {
   const options = payload === undefined
@@ -159,6 +160,7 @@ function Administrator() {
         <p>Your administrator account is ready. Configure your AI and knowledge base here as setup becomes available.</p>
         {error && <p role="alert">{error}</p>}
         <ModelSettings request={request} />
+        <KnowledgeSettings />
         <RegistrationSettings />
         <button className="ownchat-secondary" onClick={logout} disabled={busy}>Sign out</button>
       </section>

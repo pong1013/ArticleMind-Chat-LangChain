@@ -167,6 +167,11 @@ class ModelStore:
         with closing(sqlite3.connect(self.path, timeout=10)) as db:
             return self._read(db, kind)
 
+    def pair(self):
+        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+            db.execute('BEGIN')
+            return self._read(db, 'chat'), self._read(db, 'embedding')
+
     def save(self, kind, request):
         with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
             db.execute('BEGIN IMMEDIATE')
