@@ -6,12 +6,22 @@ export default function ChatPage({ request }) {
   const [question, setQuestion] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [presetAnswers, setPresetAnswers] = useState([]);
   useEffect(() => {
     let active = true;
     request('/api/chat/status').then(data => { if (active) setStatus(data); })
       .catch(failure => { if (active) setError(failure.message); });
     return () => { active = false; };
   }, [request]);
+  async function refreshStatus() {
+    try {
+      const refreshed = await request('/api/chat/status');
+      setStatus(refreshed);
+      setPresetAnswers(previous => previous.filter(answer => answer.active_version >= refreshed.active_version));
+    } catch {
+      // A status refresh is optional once the request outcome is known.
+    }
+  }
   async function ask(event) {
     event.preventDefault();
     const submitted = question.trim();
@@ -28,7 +38,26 @@ export default function ChatPage({ request }) {
       setQuestion('');
     } catch (failure) {
       setError(failure.message);
-      await request('/api/chat/status').then(setStatus).catch(() => {});
+      await refreshStatus();
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function openPreset(preset) {
+    if (busy || preset.consumed) return;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await request('/api/chat/presets/' + preset.id, {});
+      const versionChanged = status.active_version != null && result.active_version !== status.active_version;
+      setPresetAnswers(previous => [
+        ...previous.filter(answer => answer.active_version === result.active_version && answer.id !== preset.id),
+        { ...result, id: preset.id },
+      ]);
+      if (versionChanged) await refreshStatus();
+    } catch (failure) {
+      setError(failure.message);
+      await refreshStatus();
     } finally {
       setBusy(false);
     }
@@ -45,6 +74,29 @@ export default function ChatPage({ request }) {
     {!status.ready ? <p role="status">The administrator needs to complete setup before visitors can chat.</p>
       : <>
         <p className="chat-welcome">{status.welcome}</p>
+        {(status.authenticated || status.access_mode !== 'login') && !!status.presets?.length &&
+          <div className="chat-presets">
+            <h2>Preset questions</h2>
+            <p>Use each question once per published version without spending your daily live-question allowance.</p>
+            <div className="preset-buttons">
+              {status.presets.map(preset => {
+                const consumed = preset.consumed || presetAnswers.some(answer => answer.id === preset.id);
+                return <button key={preset.id} type="button"
+                  className="ownchat-secondary" disabled={busy || consumed}
+                  onClick={() => openPreset(preset)}>{preset.question}{consumed && ' (used)'}</button>;
+              })}
+            </div>
+          </div>}
+        {!!presetAnswers.length && <div className="chat-presets" aria-live="polite">
+          {presetAnswers.map(turn => <article key={turn.id} className="chat-turn">
+            <p className="chat-question">{turn.question}</p>
+            <div className="chat-answer"><p>{turn.answer}</p>
+              {!!turn.sources?.length && <div className="chat-sources"><small>Sources</small>
+                <ul>{turn.sources.map(source => <li key={source}>{source}</li>)}</ul>
+              </div>}
+            </div>
+          </article>)}
+        </div>}
         {needsLogin ? <p role="status">{status.access_mode === 'limited'
           ? 'Sign in to ask your own questions.'
           : 'This AI requires you to sign in before asking questions.'}

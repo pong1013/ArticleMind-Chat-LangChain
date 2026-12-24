@@ -26,6 +26,12 @@ MAX_TEXT = 2_000_000
 MAX_CHUNKS = 2000
 MAX_VECTOR_VALUES = 2_000_000
 FILE_TYPES = {'.pdf', '.docx', '.md', '.markdown', '.txt', '.csv'}
+DEFAULT_PRESET_QUESTIONS = [
+    {'id': 1, 'question': 'What can you tell me about yourself?'},
+    {'id': 2, 'question': 'What are your main areas of expertise?'},
+    {'id': 3, 'question': 'How can I get in touch?'},
+]
+MAX_PRESET_ANSWER = 16000
 
 
 class KnowledgeError(ValueError):
@@ -269,7 +275,21 @@ class KnowledgeStore:
                 CREATE TABLE IF NOT EXISTS chunks (
                     name TEXT NOT NULL, text TEXT NOT NULL, vector TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS preset_draft (
+                    id INTEGER PRIMARY KEY CHECK (id=1),
+                    questions TEXT NOT NULL, next_id INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS preset_answers (
+                    id INTEGER PRIMARY KEY, question TEXT NOT NULL,
+                    answer TEXT NOT NULL, sources TEXT NOT NULL, position INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS preset_consumption (
+                    identity TEXT NOT NULL, version INTEGER NOT NULL, preset_id INTEGER NOT NULL,
+                    PRIMARY KEY (identity, version, preset_id)
+                );
             """)
+            db.execute('INSERT OR IGNORE INTO preset_draft VALUES (1, ?, ?)',
+                       (json.dumps(DEFAULT_PRESET_QUESTIONS), 4))
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=10)
@@ -316,7 +336,90 @@ class KnowledgeStore:
             if not db.execute('DELETE FROM sources WHERE id=?', (source_id,)).rowcount:
                 raise KeyError(source_id)
 
-    def begin_setup(self, chat_config, embedding_config):
+    @staticmethod
+    def _preset_settings(db):
+        active = db.execute('SELECT version FROM active WHERE id=1').fetchone()
+        questions = json.loads(db.execute('SELECT questions FROM preset_draft WHERE id=1').fetchone()[0])
+        answers = [{'id': row['id'], 'question': row['question'], 'answer': row['answer'],
+                    'sources': json.loads(row['sources'])}
+                   for row in db.execute('SELECT * FROM preset_answers ORDER BY position')]
+        return {'draft': questions, 'published': answers, 'active_version': active['version'] if active else None}
+
+    def preset_settings(self):
+        with closing(self.connect()) as db, db:
+            db.execute('BEGIN')
+            return self._preset_settings(db)
+
+    def save_preset_questions(self, questions):
+        with closing(self.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT questions, next_id FROM preset_draft WHERE id=1').fetchone()
+            prior = {item['id']: item['question'] for item in json.loads(row['questions'])}
+            next_id = row['next_id']
+            updated = []
+            used_ids, used_questions = set(), set()
+            for item in questions:
+                question = item.question.strip()
+                if not question or question.casefold() in used_questions:
+                    raise KnowledgeError('Preset questions must be non-empty and unique.')
+                used_questions.add(question.casefold())
+                identifier = item.id
+                if identifier is not None:
+                    if identifier not in prior or identifier in used_ids:
+                        raise KnowledgeError('Preset questions changed. Reload the draft and try again.')
+                    used_ids.add(identifier)
+                if identifier is None or prior[identifier] != question:
+                    identifier = next_id
+                    next_id += 1
+                updated.append({'id': identifier, 'question': question})
+            db.execute('UPDATE preset_draft SET questions=?, next_id=? WHERE id=1',
+                       (json.dumps(updated), next_id))
+            return self._preset_settings(db)
+
+    def edit_preset_answer(self, preset_id, version, answer):
+        text = answer.strip()
+        if not text:
+            raise KnowledgeError('Enter a non-empty answer.')
+        with closing(self.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            current = db.execute('SELECT version FROM active WHERE id=1').fetchone()
+            if current is None or current['version'] != version:
+                raise RuntimeError('The active version changed. Reload the published presets.')
+            if not db.execute('UPDATE preset_answers SET answer=?, sources=? WHERE id=?',
+                              (text, '[]', preset_id)).rowcount:
+                raise KeyError(preset_id)
+            return self._preset_settings(db)
+
+    def available_presets(self, identity, version):
+        with closing(self.connect()) as db, db:
+            db.execute('BEGIN')
+            active = db.execute('SELECT version FROM active WHERE id=1').fetchone()
+            if active is None or active['version'] != version:
+                return []
+            return [{'id': row['id'], 'question': row['question'], 'consumed': bool(row['consumed'])}
+                    for row in db.execute(
+                        'SELECT p.id, p.question, c.preset_id IS NOT NULL AS consumed FROM preset_answers p '
+                        'LEFT JOIN preset_consumption c ON c.preset_id=p.id AND c.identity=? AND c.version=? '
+                        'ORDER BY p.position', (identity, version))]
+
+    def consume_preset(self, identity, preset_id):
+        with closing(self.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            active = db.execute('SELECT version FROM active WHERE id=1').fetchone()
+            if active is None:
+                raise KnowledgeError('The administrator must complete setup before chatting.')
+            row = db.execute('SELECT question, answer, sources FROM preset_answers WHERE id=?',
+                             (preset_id,)).fetchone()
+            if row is None:
+                raise KeyError(preset_id)
+            version = active['version']
+            if not db.execute('INSERT OR IGNORE INTO preset_consumption VALUES (?, ?, ?)',
+                              (identity, version, preset_id)).rowcount:
+                raise RuntimeError('You already used this preset question.')
+            return {'question': row['question'], 'answer': row['answer'],
+                    'sources': json.loads(row['sources']), 'active_version': version}
+
+    def begin_setup(self, chat_config, embedding_config, personality):
         with closing(self.connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
             state = db.execute('SELECT job, status FROM setup WHERE id=1').fetchone()
@@ -325,10 +428,11 @@ class KnowledgeStore:
             sources = [dict(row) for row in db.execute('SELECT name, kind, data FROM sources ORDER BY id')]
             if not sources:
                 raise KnowledgeError('Add at least one knowledge source before setup.')
+            presets = json.loads(db.execute('SELECT questions FROM preset_draft WHERE id=1').fetchone()[0])
             job = state['job'] + 1
             db.execute("""UPDATE setup SET job=?, status='running', stage='connection',
                           progress=5, error=NULL WHERE id=1""", (job,))
-        thread = threading.Thread(target=self.build, args=(job, sources, chat_config, embedding_config), daemon=True)
+        thread = threading.Thread(target=self.build, args=(job, sources, chat_config, embedding_config, presets, personality), daemon=True)
         try:
             thread.start()
         except RuntimeError:
@@ -337,15 +441,15 @@ class KnowledgeStore:
 
     def progress(self, job, stage, progress):
         with closing(self.connect()) as db, db:
-            db.execute("UPDATE setup SET stage=?, progress=? WHERE id=1 AND job=? AND status='running'",
-                       (stage, progress, job))
+            return bool(db.execute("UPDATE setup SET stage=?, progress=? WHERE id=1 AND job=? AND status='running'",
+                                   (stage, progress, job)).rowcount)
 
     def fail(self, job, message):
         with closing(self.connect()) as db, db:
             db.execute("UPDATE setup SET status='failed', error=? WHERE id=1 AND job=? AND status='running'",
                        (message, job))
 
-    def build(self, job, sources, chat_config, embedding_config):
+    def build(self, job, sources, chat_config, embedding_config, presets, personality):
         stage = 'connection'
         try:
             model_service.test_connection('chat', chat_config)
@@ -382,20 +486,39 @@ class KnowledgeStore:
             chat = model_service.create_model('chat', chat_config)
             question = 'Provide a short summary of the source material.'
             answer_from_chunks(chat, retrieve(embedding, chunks, question), question)
+            stage = 'presets'
+            if not self.progress(job, stage, 96):
+                return
+            from services import chat_service
+            answers = []
+            for position, preset in enumerate(presets):
+                if not self.progress(job, stage, 96 + int(3 * position / len(presets))):
+                    return
+                response = chat_service.answer((job, chat_config, embedding_config, chunks),
+                                               personality, preset['question'])
+                if len(response['answer']) > MAX_PRESET_ANSWER:
+                    raise KnowledgeError('A generated preset answer is too long. Adjust your model and retry.')
+                answers.append({**preset, 'answer': response['answer'], 'sources': response['sources']})
             stage = 'publishing'
-            self.publish(job, chunks, chat_config, embedding_config)
+            self.progress(job, stage, 99)
+            self.publish(job, chunks, chat_config, embedding_config, answers)
         except KnowledgeError as error:
             self.fail(job, str(error))
         except Exception:
             self.fail(job, f'Setup failed during {stage}. Check your sources and model configuration, then retry.')
 
-    def publish(self, job, chunks, chat, embedding):
+    def publish(self, job, chunks, chat, embedding, answers):
         with closing(self.connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
             running = db.execute("SELECT job FROM setup WHERE id=1 AND status='running'").fetchone()
             if running is None or running['job'] != job:
                 return
             db.execute('DELETE FROM chunks')
+            db.execute('DELETE FROM preset_answers')
+            db.execute('DELETE FROM preset_consumption')
+            db.executemany('INSERT INTO preset_answers VALUES (?, ?, ?, ?, ?)',
+                           [(item['id'], item['question'], item['answer'], json.dumps(item['sources']), position)
+                            for position, item in enumerate(answers)])
             db.executemany('INSERT INTO chunks VALUES (?, ?, ?)',
                            [(item['name'], item['text'], json.dumps(item['vector'])) for item in chunks])
             db.execute('INSERT OR REPLACE INTO active VALUES (1, ?, ?, ?)',

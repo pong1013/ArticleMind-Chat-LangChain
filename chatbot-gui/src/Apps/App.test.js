@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import App from './App';
 import KnowledgeSettings from './KnowledgeSettings';
 
@@ -275,4 +275,115 @@ test('limited visitors see sign-in guidance instead of an arbitrary question for
   render(<App />);
   expect(await screen.findByText(/sign in to ask your own questions/i)).toBeInTheDocument();
   expect(screen.queryByLabelText('Your question')).not.toBeInTheDocument();
+});
+
+test('limited guests can use a preset once without accessing free-text chat', async () => {
+  window.history.replaceState({}, '', '/chat');
+  fetch.mockImplementation((path, options) => {
+    if (path === '/api/chat/presets/1') {
+      expect(options.method).toBe('POST');
+      return response({ question: 'Opening hours?', answer: 'We open at 9.', sources: [], remaining_user: 0, remaining_global: 0 });
+    }
+    return response({ name: 'OwnChat', ready: true, authenticated: false, access_mode: 'limited',
+      signup_mode: 'closed', can_ask: false, remaining_user: 0, remaining_global: 0,
+      presets: [{ id: 1, question: 'Opening hours?', consumed: false }] });
+  });
+  render(<App />);
+  const button = await screen.findByRole('button', { name: 'Opening hours?' });
+  expect(screen.queryByLabelText('Your question')).not.toBeInTheDocument();
+  fireEvent.click(button);
+  expect(await screen.findByText('We open at 9.')).toBeInTheDocument();
+  expect(button).toBeDisabled();
+  expect(fetch.mock.calls.some(([path]) => path === '/api/chat/ask')).toBe(false);
+});
+
+test('a consumed preset answer stays visible when refreshing the published version fails', async () => {
+  window.history.replaceState({}, '', '/chat');
+  fetch.mockImplementationOnce(() => response({
+    name: 'OwnChat', ready: true, authenticated: false, access_mode: 'limited',
+    signup_mode: 'closed', can_ask: false, active_version: 1,
+    presets: [{ id: 1, question: 'Opening hours?', consumed: false }],
+  })).mockImplementationOnce(() => response({
+    question: 'Opening hours?', answer: 'We now open at 10.', sources: [], active_version: 2,
+  })).mockRejectedValueOnce(new Error('Status refresh failed'));
+
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Opening hours?' }));
+  expect(await screen.findByText('We now open at 10.')).toBeInTheDocument();
+  const used = screen.getByRole('button', { name: 'Opening hours? (used)' });
+  expect(used).toBeDisabled();
+  fireEvent.click(used);
+  expect(fetch.mock.calls.filter(([path]) => path === '/api/chat/presets/1')).toHaveLength(1);
+});
+
+test('multiple consumed answers survive stale and failed status refreshes', async () => {
+  window.history.replaceState({}, '', '/chat');
+  const presets = [
+    { id: 1, question: 'Opening hours?', consumed: false },
+    { id: 2, question: 'Where are you?', consumed: false },
+    { id: 3, question: 'Do you deliver?', consumed: false },
+    { id: 4, question: 'Can I book?', consumed: false },
+  ];
+  const status = { name: 'OwnChat', ready: true, authenticated: false, access_mode: 'limited',
+    signup_mode: 'closed', can_ask: false, active_version: 1, presets };
+  fetch.mockImplementationOnce(() => response(status))
+    .mockImplementationOnce(() => response({ question: presets[0].question, answer: 'We open at 10.', active_version: 2 }))
+    .mockRejectedValueOnce(new Error('First refresh failed'))
+    .mockImplementationOnce(() => response({ question: presets[1].question, answer: 'Find us downtown.', active_version: 2 }))
+    .mockRejectedValueOnce(new Error('Second refresh failed'))
+    .mockImplementationOnce(() => Promise.resolve({ ok: false, json: async () => ({ detail: 'Already used.' }) }))
+    .mockImplementationOnce(() => response(status))
+    .mockImplementationOnce(() => Promise.resolve({ ok: false, json: async () => ({ detail: 'No longer available.' }) }))
+    .mockImplementationOnce(() => response({ ...status, active_version: 2 }));
+
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Opening hours?' }));
+  expect(await screen.findByText('We open at 10.')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Where are you?' }));
+  expect(await screen.findByText('Find us downtown.')).toBeInTheDocument();
+  expect(screen.getByText('We open at 10.')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Opening hours? (used)' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Where are you? (used)' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Do you deliver?' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Already used.');
+  expect(screen.getByText('We open at 10.')).toBeInTheDocument();
+  expect(screen.getByText('Find us downtown.')).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Can I book?' })).toBeEnabled());
+  expect(screen.getByRole('button', { name: 'Opening hours? (used)' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Where are you? (used)' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Can I book?' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('No longer available.');
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Can I book?' })).toBeEnabled());
+  expect(screen.getByText('We open at 10.')).toBeInTheDocument();
+  expect(screen.getByText('Find us downtown.')).toBeInTheDocument();
+});
+
+test('administrator edits a draft question and a published answer separately', async () => {
+  window.history.replaceState({}, '', '/admin');
+  const published = [{ id: 1, question: 'Original question?', answer: 'Original answer', sources: ['notes.txt'] }];
+  const initial = { draft: [{ id: 1, question: 'Original question?' }], published, active_version: 2 };
+  fetch.mockImplementation((path, options) => {
+    if (path === '/api/admin/presets' && options?.method === 'POST') {
+      expect(JSON.parse(options.body)).toEqual({ questions: [{ id: 1, question: 'Revised question?' }] });
+      return response({ ...initial, draft: [{ id: 4, question: 'Revised question?' }] });
+    }
+    if (path === '/api/admin/presets/1/answer') {
+      expect(JSON.parse(options.body)).toEqual({ answer: 'Manual answer', active_version: 2 });
+      return response({ ...initial, draft: [{ id: 4, question: 'Revised question?' }],
+        published: [{ ...published[0], answer: 'Manual answer', sources: [] }] });
+    }
+    if (path === '/api/admin/presets') return response(initial);
+    if (path === '/api/admin/knowledge') return response({
+      sources: [], setup: { status: 'ready', active_version: 2, progress: 100, stage: 'ready' },
+    });
+    if (path === '/api/admin/registration') return response({ mode: 'closed', emails: [], domains: [] });
+    return response({ initialized: true, authenticated: true, role: 'admin' });
+  });
+  render(<App />);
+  fireEvent.change(await screen.findByLabelText('Preset question 1'), { target: { value: 'Revised question?' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save preset questions' }));
+  expect(await screen.findByText('Preset questions saved. Run setup to publish the draft.')).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Answer for Original question?'), { target: { value: 'Manual answer' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save answer for Original question?' }));
+  expect(await screen.findByText('Published answer updated.')).toBeInTheDocument();
 });

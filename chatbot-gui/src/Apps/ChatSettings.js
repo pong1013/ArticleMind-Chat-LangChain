@@ -8,8 +8,8 @@ const defaults = {
 };
 
 const accessChoices = [
-  ['public', 'Public chat', 'Anyone can ask questions, within the daily limits.'],
-  ['limited', 'Limited public chat', 'Visitors can browse the AI; signing in unlocks free-text questions.'],
+  ['public', 'Public chat', 'Anyone can use preset answers and ask live questions within the daily limits.'],
+  ['limited', 'Limited public chat', 'Visitors can use the published preset answers. Signing in unlocks free-text questions.'],
   ['login', 'Login required', 'Only signed-in visitors can use the AI.'],
 ];
 const answerChoices = [

@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
+import PresetSettings from './PresetSettings';
 
 const root = '/api/admin/knowledge';
 const stages = {
   idle: 'Waiting to start', connection: 'Checking model connections', parsing: 'Reading and splitting sources',
   embedding: 'Creating embeddings', indexing: 'Building the searchable index', test: 'Testing an AI response',
-  publishing: 'Publishing the knowledge base', ready: 'Setup complete',
+  presets: 'Generating preset answers', publishing: 'Publishing the knowledge base', ready: 'Setup complete',
 };
 
 async function call(path, method = 'GET', body) {
@@ -32,6 +33,7 @@ export default function KnowledgeSettings() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [pollError, setPollError] = useState('');
+  const [presetPending, setPresetPending] = useState(false);
 
   async function refresh() {
     const data = await call('');
@@ -175,9 +177,10 @@ export default function KnowledgeSettings() {
         </div>
       </li>)}
     </ul> : <p>No sources added yet.</p>}
+    <PresetSettings activeVersion={setup?.active_version} running={running} onPending={setPresetPending} />
     <div className="knowledge-setup">
       <h2>Setup Wizard</h2>
-      <p>Save both model configurations and add your sources. Setup will build and test a searchable Knowledge Base.</p>
+      <p>Save both model configurations and add your sources. Setup will build and test a searchable Knowledge Base and generate the saved preset answers.</p>
       <p>{setup?.active_version != null ? 'Active version ' + setup.active_version + ' is available.' : 'No active Knowledge Base yet.'}</p>
       {setup && <>
         <label>Setup progress
@@ -188,7 +191,7 @@ export default function KnowledgeSettings() {
         {setup.error && <p role="alert">{setup.error}</p>}
         {setup.status === 'failed' && setup.active_version != null && <p>Your previous active version remains available.</p>}
       </>}
-      <button onClick={startSetup} disabled={busy || running || !sources.length}>
+      <button onClick={startSetup} disabled={busy || running || presetPending || !sources.length}>
         {running ? 'Setup running…' : setup?.status === 'failed' ? 'Retry setup' :
           setup?.active_version != null ? 'Update Knowledge Base' : 'Start setup'}
       </button>

@@ -4,18 +4,20 @@ import hmac
 import os
 from pathlib import Path
 from urllib.parse import urlsplit
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Path as PathParam, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from services.auth_service import AuthStore, SESSION_LIFETIME
 from services import chat_service, knowledge_service, model_service
 
 COOKIE_NAME = "ownchat_session"
+MAX_SQLITE_INTEGER = 2**63 - 1
+PresetPathId = Annotated[int, PathParam(ge=1, le=MAX_SQLITE_INTEGER)]
 
 
 class LoginCredentials(BaseModel):
@@ -35,6 +37,23 @@ class RegistrationCredentials(LoginCredentials):
 class GoogleCredentials(BaseModel):
     credential: str = Field(min_length=1, max_length=16384)
     setup_code: Optional[str] = Field(default=None, max_length=1024)
+
+
+class PresetQuestion(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: Optional[int] = Field(default=None, ge=1, le=MAX_SQLITE_INTEGER)
+    question: str = Field(min_length=1, max_length=4000)
+
+
+class PresetDraft(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    questions: list[PresetQuestion] = Field(max_length=20)
+
+
+class PresetAnswer(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    active_version: int = Field(ge=1)
+    answer: str = Field(min_length=1, max_length=knowledge_service.MAX_PRESET_ANSWER)
 
 
 class RegistrationSettings(BaseModel):
@@ -203,7 +222,7 @@ def create_app():
         if request.url.path.startswith('/api/admin/models'):
             # Validation errors may contain raw submitted credentials in their input fields.
             return JSONResponse({'detail': 'Check the model configuration fields.'}, status_code=422)
-        if request.url.path.startswith(('/api/chat/', '/api/admin/chat-settings')):
+        if request.url.path.startswith(('/api/chat/', '/api/admin/chat-settings', '/api/admin/presets')):
             return JSONResponse({'detail': 'Check the chat settings or question.'}, status_code=422)
         if request.url.path.startswith('/api/admin/knowledge'):
             return JSONResponse({'detail': 'Check the submitted knowledge source or question.'}, status_code=422)
@@ -342,7 +361,7 @@ def create_app():
         if chat is None or embedding is None:
             raise HTTPException(422, 'Save both chat and embedding models before setup.')
         try:
-            return store.begin_setup(chat, embedding)
+            return store.begin_setup(chat, embedding, chat_store().settings())
         except RuntimeError as error:
             raise HTTPException(409, str(error)) from None
         except knowledge_service.KnowledgeError as error:
@@ -370,6 +389,36 @@ def create_app():
                                 httponly=True, secure=secure_cookie, samesite='strict')
         return identity, account
 
+    @app.get('/api/admin/presets')
+    def preset_settings(request: Request, response: Response):
+        require_admin(request)
+        response.headers['Cache-Control'] = 'no-store'
+        return knowledge().preset_settings()
+
+    @app.post('/api/admin/presets')
+    def save_presets(draft: PresetDraft, request: Request, response: Response):
+        require_admin(request)
+        require_same_origin(request)
+        response.headers['Cache-Control'] = 'no-store'
+        try:
+            return knowledge().save_preset_questions(draft.questions)
+        except knowledge_service.KnowledgeError as error:
+            raise HTTPException(422, str(error)) from None
+
+    @app.post('/api/admin/presets/{preset_id}/answer')
+    def edit_preset(preset_id: PresetPathId, edit: PresetAnswer, request: Request, response: Response):
+        require_admin(request)
+        require_same_origin(request)
+        response.headers['Cache-Control'] = 'no-store'
+        try:
+            return knowledge().edit_preset_answer(preset_id, edit.active_version, edit.answer)
+        except knowledge_service.KnowledgeError as error:
+            raise HTTPException(422, str(error)) from None
+        except RuntimeError as error:
+            raise HTTPException(409, str(error)) from None
+        except KeyError:
+            raise HTTPException(404, 'Preset question was not found.') from None
+
     @app.get('/api/admin/chat-settings')
     def chat_settings(request: Request):
         require_admin(request)
@@ -395,12 +444,39 @@ def create_app():
         response.headers['Cache-Control'] = 'no-store'
         return {
             **settings.model_dump(include={'name', 'avatar', 'description', 'welcome', 'access_mode'}),
-            'ready': version is not None, 'authenticated': bool(account),
+            'ready': version is not None, 'active_version': version, 'authenticated': bool(account),
             'can_ask': version is not None and store.permits_live(settings, account) and all(remaining.values()),
             'signup_mode': database().registration()['mode'],
             'history': history if store.permits_live(settings, account) else [],
+            'presets': knowledge().available_presets(identity, version)
+            if account or settings.access_mode in ('public', 'limited') else [],
             **remaining,
         }
+
+    @app.post('/api/chat/presets/{preset_id}')
+    def use_preset(preset_id: PresetPathId, request: Request, response: Response):
+        require_same_origin(request)
+        store = chat_store()
+        identity, account = visitor(request, response, store)
+        settings = store.settings()
+        def reply(data, status=200):
+            result = JSONResponse(data, status_code=status, headers={'Cache-Control': 'no-store'})
+            if 'set-cookie' in response.headers:
+                result.headers['set-cookie'] = response.headers['set-cookie']
+            return result
+        if not account and settings.access_mode == 'login':
+            return reply({'detail': 'Sign in to use preset questions.'}, 403)
+        try:
+            result = knowledge().consume_preset(identity, preset_id)
+        except knowledge_service.KnowledgeError as error:
+            return reply({'detail': str(error)}, 503)
+        except KeyError:
+            return reply({'detail': 'Preset question was not found.'}, 404)
+        except RuntimeError as error:
+            return reply({'detail': str(error)}, 409)
+        if not settings.show_sources:
+            result['sources'] = []
+        return reply({**result, **store.usage(identity)})
 
     @app.post('/api/chat/ask')
     def ask_chat(question: KnowledgeQuestion, request: Request):

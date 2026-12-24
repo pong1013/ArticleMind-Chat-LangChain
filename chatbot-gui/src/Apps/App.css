@@ -149,3 +149,11 @@
 .chat-sources { margin-top: 12px; border-top: 1px solid #d6e0db; padding-top: 8px; }
 .chat-sources ul { margin: 4px 0; padding-left: 20px; }
 .chat-footer { display: flex; gap: 18px; margin-top: 22px; flex-wrap: wrap; }
+
+.preset-settings { margin-top: 1.5rem; }
+.preset-editor { display: flex; gap: 0.75rem; align-items: flex-end; }
+.preset-editor label { flex: 1; min-width: 0; }
+.preset-buttons { display: flex; flex-wrap: wrap; gap: 0.6rem; margin: 0.75rem 0; }
+.preset-buttons button { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.chat-presets { margin-bottom: 1.5rem; }
+.chat-presets h2 { font-size: 1.15rem; }
