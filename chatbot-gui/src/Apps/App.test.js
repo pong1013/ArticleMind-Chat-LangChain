@@ -223,3 +223,56 @@ test('successful setup polling preserves a preview error', async () => {
     jest.useRealTimers();
   }
 });
+
+test('visitors see the configured chat and remaining daily questions', async () => {
+  window.history.replaceState({}, '', '/chat');
+  const status = { name: 'Career AI', avatar: '', description: 'Ask about my work',
+    welcome: 'Welcome!', access_mode: 'public', ready: true, authenticated: false,
+    can_ask: true, remaining_user: 3, remaining_global: 20, signup_mode: 'public', history: [] };
+  fetch.mockImplementation((path, options) => {
+    if (path === '/api/chat/ask' && options?.method === 'POST') {
+      expect(JSON.parse(options.body)).toEqual({ question: 'What is your role?' });
+      return response({ answer: 'Data engineer', sources: ['resume.txt'], remaining_user: 2, remaining_global: 19 });
+    }
+    return response(status);
+  });
+  render(<App />);
+  expect(await screen.findByRole('heading', { name: 'Career AI' })).toBeInTheDocument();
+  expect(screen.getByText('Welcome!')).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Your question'), { target: { value: 'What is your role?' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
+  expect(await screen.findByText('Data engineer')).toBeInTheDocument();
+  expect(screen.getByText(/2 personal questions remaining/i)).toBeInTheDocument();
+  expect(screen.getByText('resume.txt')).toBeInTheDocument();
+});
+
+test('a failed chat question waits for quota refresh before allowing another ask', async () => {
+  window.history.replaceState({}, '', '/chat');
+  const status = { name: 'Career AI', avatar: '', description: '', welcome: 'Welcome!',
+    access_mode: 'public', ready: true, authenticated: false, can_ask: true,
+    remaining_user: 2, remaining_global: 5, signup_mode: 'public', history: [] };
+  let resolveRefresh;
+  let calls = 0;
+  fetch.mockImplementation(path => {
+    if (path === '/api/chat/ask') return Promise.resolve({ ok: false, json: async () => ({ detail: 'Provider failed.' }) });
+    if (++calls === 1) return response(status);
+    return new Promise(resolve => { resolveRefresh = resolve; });
+  });
+  render(<App />);
+  fireEvent.change(await screen.findByLabelText('Your question'), { target: { value: 'Question' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Provider failed.');
+  expect(screen.getByRole('button', { name: 'Thinking…' })).toBeDisabled();
+  await act(async () => resolveRefresh(await response({ ...status, remaining_user: 1 })));
+  expect(await screen.findByRole('button', { name: 'Ask' })).toBeEnabled();
+  expect(screen.getByText('1 personal questions remaining')).toBeInTheDocument();
+});
+
+test('limited visitors see sign-in guidance instead of an arbitrary question form', async () => {
+  window.history.replaceState({}, '', '/chat');
+  fetch.mockImplementation(() => response({ name: 'Career AI', ready: true, authenticated: false,
+    access_mode: 'limited', can_ask: false, signup_mode: 'public', history: [] }));
+  render(<App />);
+  expect(await screen.findByText(/sign in to ask your own questions/i)).toBeInTheDocument();
+  expect(screen.queryByLabelText('Your question')).not.toBeInTheDocument();
+});

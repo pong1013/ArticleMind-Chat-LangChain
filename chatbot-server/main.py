@@ -13,7 +13,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from pydantic import BaseModel, Field
 
 from services.auth_service import AuthStore, SESSION_LIFETIME
-from services import knowledge_service, model_service
+from services import chat_service, knowledge_service, model_service
 
 COOKIE_NAME = "ownchat_session"
 
@@ -203,6 +203,8 @@ def create_app():
         if request.url.path.startswith('/api/admin/models'):
             # Validation errors may contain raw submitted credentials in their input fields.
             return JSONResponse({'detail': 'Check the model configuration fields.'}, status_code=422)
+        if request.url.path.startswith(('/api/chat/', '/api/admin/chat-settings')):
+            return JSONResponse({'detail': 'Check the chat settings or question.'}, status_code=422)
         if request.url.path.startswith('/api/admin/knowledge'):
             return JSONResponse({'detail': 'Check the submitted knowledge source or question.'}, status_code=422)
         return await request_validation_exception_handler(request, error)
@@ -356,6 +358,83 @@ def create_app():
             raise HTTPException(422, str(error)) from None
         except Exception:
             raise HTTPException(502, 'Knowledge Base test failed. Check active model availability.') from None
+
+    def chat_store():
+        return chat_service.ChatStore(data_dir)
+
+    def visitor(request, response, store):
+        account = database().authenticated(request.cookies.get(COOKIE_NAME))
+        identity, cookie = store.identity(account, request.cookies.get(chat_service.VISITOR_COOKIE))
+        if cookie:
+            response.set_cookie(chat_service.VISITOR_COOKIE, cookie, max_age=365 * 24 * 60 * 60,
+                                httponly=True, secure=secure_cookie, samesite='strict')
+        return identity, account
+
+    @app.get('/api/admin/chat-settings')
+    def chat_settings(request: Request):
+        require_admin(request)
+        return chat_store().settings()
+
+    @app.post('/api/admin/chat-settings')
+    def save_chat_settings(settings: chat_service.ChatSettings, request: Request):
+        require_admin(request)
+        require_same_origin(request)
+        return chat_store().save_settings(settings)
+
+    @app.get('/api/chat/status')
+    def chat_status(request: Request, response: Response):
+        store = chat_store()
+        identity, account = visitor(request, response, store)
+        settings = store.settings()
+        version = knowledge().status()['active_version']
+        remaining = store.usage(identity)
+        history = store.history(identity, version)
+        if not settings.show_sources:
+            for turn in history:
+                turn['sources'] = []
+        response.headers['Cache-Control'] = 'no-store'
+        return {
+            **settings.model_dump(include={'name', 'avatar', 'description', 'welcome', 'access_mode'}),
+            'ready': version is not None, 'authenticated': bool(account),
+            'can_ask': version is not None and store.permits_live(settings, account) and all(remaining.values()),
+            'signup_mode': database().registration()['mode'],
+            'history': history if store.permits_live(settings, account) else [],
+            **remaining,
+        }
+
+    @app.post('/api/chat/ask')
+    def ask_chat(question: KnowledgeQuestion, request: Request):
+        require_same_origin(request)
+        store = chat_store()
+        response = JSONResponse({})
+        identity, account = visitor(request, response, store)
+        def reply(data, status=200):
+            result = JSONResponse(data, status_code=status, headers={'Cache-Control': 'no-store'})
+            if 'set-cookie' in response.headers:
+                result.headers['set-cookie'] = response.headers['set-cookie']
+            return result
+        text = question.question.strip()
+        if not text:
+            return reply({'detail': 'Enter a question.'}, 422)
+        try:
+            snapshot = knowledge().active_snapshot()
+        except knowledge_service.KnowledgeError:
+            return reply({'detail': 'The administrator must complete setup before chatting.'}, 503)
+        try:
+            settings, remaining = store.reserve(identity, account)
+        except PermissionError as error:
+            return reply({'detail': str(error)}, 403)
+        except OverflowError as error:
+            return reply({'detail': str(error), **store.usage(identity)}, 429)
+        version = snapshot[0]
+        try:
+            result = chat_service.answer(snapshot, settings, text, store.history(identity, version))
+            store.remember(identity, version, text, result)
+        except Exception:
+            return reply({'detail': 'The AI could not answer. Please try again.', **store.usage(identity)}, 502)
+        if not settings.show_sources:
+            result['sources'] = []
+        return reply({**result, **store.usage(identity)})
 
     static_root = Path(os.environ.get("OWNCHAT_STATIC_DIR", Path(__file__).parent / "static")).resolve()
 

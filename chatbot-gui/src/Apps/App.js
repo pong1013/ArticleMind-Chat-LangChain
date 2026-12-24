@@ -4,6 +4,8 @@ import { GoogleOAuthProvider, GoogleLogin } from '@react-oauth/google';
 import './App.css';
 import ModelSettings from './ModelSettings';
 import KnowledgeSettings from './KnowledgeSettings';
+import ChatSettings from './ChatSettings';
+import ChatPage from './ChatPage';
 
 async function request(path, payload) {
   const options = payload === undefined
@@ -161,6 +163,7 @@ function Administrator() {
         {error && <p role="alert">{error}</p>}
         <ModelSettings request={request} />
         <KnowledgeSettings />
+        <ChatSettings request={request} />
         <RegistrationSettings />
         <button className="ownchat-secondary" onClick={logout} disabled={busy}>Sign out</button>
       </section>
@@ -213,16 +216,6 @@ function Administrator() {
   );
 }
 
-function ChatUnavailable() {
-  return (
-    <section className="ownchat-panel">
-      <h1>Your AI is getting ready</h1>
-      <p>The administrator needs to complete setup before visitors can chat.</p>
-      <Link to="/login">Sign in</Link> · <Link to="/admin">Administrator access</Link>
-    </section>
-  );
-}
-
 export default function App() {
   return (
     <BrowserRouter>
@@ -237,7 +230,7 @@ export default function App() {
             <Route path="/admin" element={<Administrator />} />
             <Route path="/login" element={<Administrator />} />
             <Route path="/register" element={<Administrator />} />
-            <Route path="/chat" element={<ChatUnavailable />} />
+            <Route path="/chat" element={<ChatPage request={request} />} />
             <Route path="/chatbot" element={<Navigate to="/chat" replace />} />
             <Route path="*" element={<Navigate to="/admin" replace />} />
           </Routes>
