@@ -5,8 +5,8 @@
 Install Docker with Docker Compose v2. Run these commands in a shell with Git and OpenSSL:
 
 ```sh
-git clone https://github.com/pong1013/ArticleMind-Chat-LangChain.git
-cd ArticleMind-Chat-LangChain
+git clone https://github.com/pong1013/OwnChat.git
+cd OwnChat
 if [ ! -e .env ]; then
   (umask 077; printf 'OWNCHAT_SETUP_CODE=%s\n' "$(openssl rand -hex 24)" > .env)
 fi

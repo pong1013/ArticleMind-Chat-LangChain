@@ -16,5 +16,5 @@
 
 ## Delivery
 
-- GitHub Issues: `pong1013/ArticleMind-Chat-LangChain` via `origin`.
+- GitHub Issues: `pong1013/OwnChat` via `origin`.
 - Obtain repository-specific approval before pushing or creating a pull request. Do not merge or directly close tracked issues.

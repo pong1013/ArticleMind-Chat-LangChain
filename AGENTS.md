@@ -3,7 +3,7 @@
 
 ### Issue tracker
 
-Specifications and tickets are tracked in `pong1013/ArticleMind-Chat-LangChain` GitHub Issues. See `docs/agents/issue-tracker.md`.
+Specifications and tickets are tracked in `pong1013/OwnChat` GitHub Issues. See `docs/agents/issue-tracker.md`.
 
 ### Domain docs
 

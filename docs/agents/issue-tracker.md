@@ -4,22 +4,22 @@ Issues and specifications for this repository live in GitHub Issues. Use the `gh
 
 ## Repository identity
 
-- **Repository:** `pong1013/ArticleMind-Chat-LangChain`
+- **Repository:** `pong1013/OwnChat`
 - **Configured from remote:** `origin`
 
 Replace these values during setup. Never infer a target again when the configured repository and current remotes disagree; stop and ask the user to resolve the conflict. Do not store GitHub tokens or credentials in this file.
 
 ## Read operations
 
-- Read an issue and comments with `gh issue view <number> --repo pong1013/ArticleMind-Chat-LangChain --comments` and request structured JSON fields when the caller needs exact metadata.
-- List issues with `gh issue list --repo pong1013/ArticleMind-Chat-LangChain --state <state> --json ...` and use an explicit filter rather than assuming every open issue belongs to the Feature Run.
+- Read an issue and comments with `gh issue view <number> --repo pong1013/OwnChat --comments` and request structured JSON fields when the caller needs exact metadata.
+- List issues with `gh issue list --repo pong1013/OwnChat --state <state> --json ...` and use an explicit filter rather than assuming every open issue belongs to the Feature Run.
 - Resolve a bare number as an issue or pull request before acting because GitHub shares one number space. For a multi-repository Feature Run always use the full owner/repository#number identity, verified against the controller-approved scope route.
 
 ## Write operations
 
 Every write requires the gate named by the calling workflow. Revalidate owner/repository and authentication immediately before acting.
 
-- Create an issue with `gh issue create --repo pong1013/ArticleMind-Chat-LangChain --title <title> --body-file <file>`.
+- Create an issue with `gh issue create --repo pong1013/OwnChat --title <title> --body-file <file>`.
 - Comment or edit only when that exact mutation was disclosed and approved.
 - Never pass credentials on the command line or write them into body files.
 
