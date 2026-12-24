@@ -1,135 +1,26 @@
-## ArticleMind ChatBot
+# OwnChat
 
-### Introduction:
+**Turn your documents into an AI you can share.**
 
-In this project, we utilize the API provided by LangChain to leverage large language models offered by companies like OpenAI and Google. With this setup, our chatbot can read documents provided by the user and answer professional questions from within them. One noteworthy aspect is that our bot can retain memory of previous questions, allowing users to seek answers more conveniently.
+Let recruiters ask about your work, give customers answers from your product docs, or make your team's knowledge easier to find. Set up OwnChat in your browser and share a link to your chat.
 
-To knwo how to host the website for free, read this article [Step-by-Step Guide to Hosting a Full-Stack App for Free](https://medium.com/@pong861013/step-by-step-guide-to-hosting-a-full-stack-app-for-free-1-built-cloud-infrastructure-0fef87e3140a)
+- **Bring your own knowledge.** Upload PDF, DOCX, Markdown, TXT or CSV files, or add a public webpage.
+- **Choose your models.** Start with Gemini's free tier, try Groq or OpenRouter for chat, or run Ollama on your own hardware.
+- **Decide who can ask.** Open your chat to guests, require sign-in, or offer preset answers that use zero model tokens when opened.
 
-### [👉🏻 Live Demo](http://articlemind.ddns.net/login)
-![plot](assets/home.png)
+## Quick start
 
+With Docker Compose v2, Git and OpenSSL installed, run:
 
-
-
-The chatbot is presented as a web application, consisting of a frontend directory and a backend program directory.
-
-![plot](assets/flowchart.png)
-### Step 1: OpenAI ChatGPT Configuration:
-
-In `chatbot-server/` directory, create `docs` folder and `.env` file:
-- docs
-    ```
-    cd chatbot-server
-    mkdir docs
-    ```
-    Move the documentation that you want the chatbot to learn into the docs folder.
-- .env
-    ```
-    OPENAI_API_KEY = '<YOUR_KEY>'
-    OPENAI_MODEL=gpt-4
-    EMBEDDING_MODEL=text-embedding-ada-002
-    MONGO_URI = '<YOUR_MONGO_URI>'
-    DATABASE_NAME = ChatBotDB
-    ```
-
-
-### Step 2: Install python package:
-
-First, navigate to the "chatbot-server" directory and install Python packages listed in `requirements.txt`. **Python version 3.8 or higher is required**.
-    
-```
-pip install -r requirements.txt
-```
-    
-
-### Step 3: Activate Backend Server
-
-After completing the configuration, start the backend service, including the conversation chain:
-
-```
-python3 main.py
+```sh
+git clone https://github.com/pong1013/OwnChat.git
+cd OwnChat
+if [ ! -e .env ]; then
+  (umask 077; printf 'OWNCHAT_SETUP_CODE=%s\n' "$(openssl rand -hex 24)" > .env)
+fi
+docker compose up --build -d
 ```
 
+Open [the admin page](http://localhost:3000/admin). Use the Setup Code in your local `.env` to claim your admin account, then choose your models, add a source and start setup. When it's ready, open [your chat](http://localhost:3000/chat).
 
-### Step 4: Activate Frontend GUI
-
-Once the backend is running, enable the frontend GUI. Navigate to the "chatbot-gui" directory:
-
-```bash
-pnpm install
-pnpm start
-```
-
----
-
-### How to use the api to config chatbot
-1. Merge Docs
-    ```
-    curl -X POST "http://localhost:3035/documents/merge-docs"
-    ```
-    Merge all documentation in docs folder into one md file.
-2. Create Embeddings
-    ```
-    curl -X POST "http://localhost:3035/embedding/create-embeddings"
-    ```
-    Create embeddings to serve as the chatbot's knowledge base. 
-
-
----
-
-### Architecture
-- Frontend
-    ```
-    .
-    └── chatbot-gui/
-        ├── public/
-        │   └── ...
-        └── src/
-            ├── Apps/
-            │   ├── App.css
-            │   ├── App.js
-            │   └── App.test.js
-            ├── animations/
-            │   └── loading.json
-            ├── components/
-            │   ├── AnswerSection/
-            │   │   └── AnswerSection.jsx
-            │   ├── FormSection/
-            │   │   └── FormSection.jsx
-            │   ├── TopicButtons/
-            │   │   ├── TopicButtons.jsx
-            │   │   └── TopicButtons.module.css
-            │   └── styles/
-            │       └── scrollbar.css
-            ├── data/
-            │   └── topics.js
-            ├── index.css
-            ├── index.js
-            ├── reportWebVitals.js
-            ├── setupTests.js
-            └── .env
-
-    ```
-- Backend
-    ```
-    .
-    └── chatbot-server/
-        ├── config/
-        │   ├── mongo_db.py
-        │   └── open_ai.py
-        ├── controllers/
-        │   ├── document_controller.py
-        │   ├── embedding_controller.py
-        │   └── qa_controller.py
-        ├── models/
-        │   └── qa_model.py
-        ├── routers/
-        │   └── routers.py
-        ├── services/
-        │   ├── qa_service.py
-        │   └── vector_store_service.py
-        ├── main.py
-        ├── requirements.txt
-        └── .env
-    ```
+[User guide](docs/user-guide.md) · [Free models and quota resets](docs/user-guide.md#choose-a-model)
