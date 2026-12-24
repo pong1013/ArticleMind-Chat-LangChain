@@ -1,34 +1,42 @@
 import { render, screen } from '@testing-library/react';
 import App from './App';
 
-jest.mock('../views/ChatBot/ChatBot', () => () => <h1>ChatBot test page</h1>);
+jest.mock('../views/ChatBot/ChatBot', () => () => <h1>Legacy chat</h1>);
 jest.mock('@react-oauth/google', () => ({
   GoogleOAuthProvider: ({ children }) => children,
   GoogleLogin: () => <button>Sign in with Google</button>,
 }));
 
 beforeEach(() => {
-  localStorage.clear();
   window.history.replaceState({}, '', '/');
+  global.fetch = jest.fn();
 });
 
-test('redirects the home page to login', () => {
-  render(<App />);
-  expect(screen.getByRole('heading', { name: /welcome to chien/i })).toBeInTheDocument();
-  expect(window.location.pathname).toBe('/login');
+afterEach(() => {
+  jest.restoreAllMocks();
 });
 
-test('redirects unauthenticated chatbot visitors to login', () => {
-  window.history.replaceState({}, '', '/chatbot');
+const response = (body) => Promise.resolve({ ok: true, json: async () => body });
+
+test('shows setup to the first administrator on the home page', async () => {
+  fetch.mockImplementation(() => response({ initialized: false, authenticated: false, role: null }));
   render(<App />);
-  expect(screen.getByText(/please login to continue/i)).toBeInTheDocument();
-  expect(window.location.pathname).toBe('/login');
+  expect(await screen.findByRole('heading', { name: /create your administrator/i })).toBeInTheDocument();
+  expect(screen.getByLabelText(/setup code/i)).toBeInTheDocument();
 });
 
-test('shows the chatbot route for an authenticated visitor', () => {
-  localStorage.setItem('token', 'test-token');
-  window.history.replaceState({}, '', '/chatbot');
+test('requires server-authenticated administrator for the admin page', async () => {
+  window.history.replaceState({}, '', '/admin');
+  localStorage.setItem('token', 'untrusted');
+  fetch.mockImplementation(() => response({ initialized: true, authenticated: false, role: null }));
   render(<App />);
-  expect(screen.getByRole('heading', { name: /chatbot test page/i })).toBeInTheDocument();
-  expect(window.location.pathname).toBe('/chatbot');
+  expect(await screen.findByRole('heading', { name: /administrator sign in/i })).toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: /ownchat administration/i })).not.toBeInTheDocument();
+});
+
+test('shows the admin workspace only with a server-authenticated administrator', async () => {
+  window.history.replaceState({}, '', '/admin');
+  fetch.mockImplementation(() => response({ initialized: true, authenticated: true, role: 'admin' }));
+  render(<App />);
+  expect(await screen.findByRole('heading', { name: /ownchat administration/i })).toBeInTheDocument();
 });
