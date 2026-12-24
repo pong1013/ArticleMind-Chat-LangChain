@@ -307,6 +307,20 @@ class KnowledgeBaseAcceptance(unittest.TestCase):
             self.assertEqual({source["id"] for source in persisted}, source_ids)
             self.assertIn("replacement.csv", {source["name"] for source in persisted})
 
+    def test_source_mutations_reject_ids_outside_the_supported_range(self):
+        with TestClient(self.app, raise_server_exceptions=False) as admin:
+            self.owner(admin)
+            for source_id in (0, 9223372036854775808):
+                paths = {
+                    "files": ("PUT", {"files": {"file": ("replace.txt", b"replacement")}}),
+                    "urls": ("PUT", {"json": {"url": "https://example.com/replacement"}}),
+                    "sources": ("DELETE", {}),
+                }
+                for kind, (method, payload) in paths.items():
+                    with self.subTest(kind=kind, source_id=source_id):
+                        response = admin.request(method, f"{KNOWLEDGE}/{kind}/{source_id}", **payload)
+                        self.assertEqual(response.status_code, 422, response.text)
+
     def test_source_validation_rejects_unsupported_oversized_and_private_inputs(self):
         with TestClient(self.app) as admin:
             self.owner(admin)

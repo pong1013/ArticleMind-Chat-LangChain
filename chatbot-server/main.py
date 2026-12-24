@@ -17,7 +17,7 @@ from services import chat_service, knowledge_service, model_service
 
 COOKIE_NAME = "ownchat_session"
 MAX_SQLITE_INTEGER = 2**63 - 1
-PresetPathId = Annotated[int, PathParam(ge=1, le=MAX_SQLITE_INTEGER)]
+SQLitePathId = Annotated[int, PathParam(ge=1, le=MAX_SQLITE_INTEGER)]
 
 
 class LoginCredentials(BaseModel):
@@ -319,7 +319,7 @@ def create_app():
         return mutate_source(lambda: knowledge().save_source(*source))
 
     @app.put('/api/admin/knowledge/files/{source_id}')
-    async def replace_file(source_id: int, request: Request):
+    async def replace_file(source_id: SQLitePathId, request: Request):
         require_admin(request)
         require_same_origin(request)
         source = await read_upload(request)
@@ -332,14 +332,14 @@ def create_app():
         return mutate_source(lambda: knowledge().save_source(knowledge_service.public_url(source.url), 'url'))
 
     @app.put('/api/admin/knowledge/urls/{source_id}')
-    def replace_url(source_id: int, source: SourceURL, request: Request):
+    def replace_url(source_id: SQLitePathId, source: SourceURL, request: Request):
         require_admin(request)
         require_same_origin(request)
         return mutate_source(lambda: knowledge().save_source(
             knowledge_service.public_url(source.url), 'url', source_id=source_id))
 
     @app.delete('/api/admin/knowledge/sources/{source_id}')
-    def delete_source(source_id: int, request: Request):
+    def delete_source(source_id: SQLitePathId, request: Request):
         require_admin(request)
         require_same_origin(request)
         mutate_source(lambda: knowledge().delete_source(source_id))
@@ -406,7 +406,7 @@ def create_app():
             raise HTTPException(422, str(error)) from None
 
     @app.post('/api/admin/presets/{preset_id}/answer')
-    def edit_preset(preset_id: PresetPathId, edit: PresetAnswer, request: Request, response: Response):
+    def edit_preset(preset_id: SQLitePathId, edit: PresetAnswer, request: Request, response: Response):
         require_admin(request)
         require_same_origin(request)
         response.headers['Cache-Control'] = 'no-store'
@@ -454,7 +454,7 @@ def create_app():
         }
 
     @app.post('/api/chat/presets/{preset_id}')
-    def use_preset(preset_id: PresetPathId, request: Request, response: Response):
+    def use_preset(preset_id: SQLitePathId, request: Request, response: Response):
         require_same_origin(request)
         store = chat_store()
         identity, account = visitor(request, response, store)
