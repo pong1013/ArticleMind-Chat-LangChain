@@ -70,3 +70,48 @@
 .registration-option small { display: block; font-weight: 400; color: #53665e; }
 .ownchat-panel textarea { box-sizing: border-box; width: 100%; min-height: 76px; border: 1px solid #b3c4b9; border-radius: 8px; padding: 10px; font: inherit; }
 .google-signin { margin: 16px 0; }
+
+.ownchat-admin-panel { max-width: 860px; }
+.model-settings {
+  border-top: 1px solid #e5e7eb;
+  margin-top: 24px;
+  padding-top: 16px;
+}
+.model-templates {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  margin-bottom: 20px;
+}
+.ownchat-panel button.model-template {
+  display: grid;
+  gap: 6px;
+  text-align: left;
+  background: #f3f6f5;
+  color: #17372d;
+  border: 1px solid #d6e0db;
+  margin: 0;
+  height: 100%;
+}
+.model-template small { font-weight: normal; line-height: 1.45; }
+.model-configurations { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
+.model-form {
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 20px;
+}
+.model-form select {
+  width: 100%;
+  padding: 10px;
+  background: #fff;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  color: inherit;
+  font: inherit;
+}
+.model-form details { margin: 14px 0; }
+.model-form summary { cursor: pointer; }
+.model-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.model-form label.model-clear-key { display: flex; gap: 8px; align-items: center; }
+.model-form .model-clear-key input { width: auto; }

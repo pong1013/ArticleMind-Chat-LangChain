@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { BrowserRouter, Link, Navigate, Route, Routes, useNavigate, useLocation } from 'react-router-dom';
 import { GoogleOAuthProvider, GoogleLogin } from '@react-oauth/google';
 import './App.css';
+import ModelSettings from './ModelSettings';
 
 async function request(path, payload) {
   const options = payload === undefined
@@ -153,10 +154,11 @@ function Administrator() {
 
   if (status.authenticated && status.role === 'admin') {
     return (
-      <section className="ownchat-panel">
+      <section className="ownchat-panel ownchat-admin-panel">
         <h1>OwnChat administration</h1>
         <p>Your administrator account is ready. Configure your AI and knowledge base here as setup becomes available.</p>
         {error && <p role="alert">{error}</p>}
+        <ModelSettings request={request} />
         <RegistrationSettings />
         <button className="ownchat-secondary" onClick={logout} disabled={busy}>Sign out</button>
       </section>

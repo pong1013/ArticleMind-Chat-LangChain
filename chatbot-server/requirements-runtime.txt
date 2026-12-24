@@ -1,4 +1,9 @@
 fastapi==0.115.6
 uvicorn==0.22.0
-google-auth==2.38.0
+google-auth==2.63.7
 requests==2.32.4
+langchain-openai==1.8.11
+langchain-google-genai==4.6.1
+langchain-anthropic==1.9.2
+langchain-groq==1.2.1
+langchain-ollama==1.2.0

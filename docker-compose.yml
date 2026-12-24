@@ -3,6 +3,8 @@ services:
     build: .
     ports:
       - "3000:3035"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
     environment:
       OWNCHAT_SETUP_CODE: "${OWNCHAT_SETUP_CODE:?Set a unique initial setup code}"

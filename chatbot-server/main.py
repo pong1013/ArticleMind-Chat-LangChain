@@ -6,10 +6,13 @@ from urllib.parse import urlsplit
 from typing import Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
 from pydantic import BaseModel, Field
 
 from services.auth_service import AuthStore, SESSION_LIFETIME
+from services import model_service
 
 COOKIE_NAME = "ownchat_session"
 
@@ -187,6 +190,45 @@ def create_app():
         if any(not domain or '@' in domain or '/' in domain or ' ' in domain for domain in domains):
             raise HTTPException(422, 'Enter valid allowed domains')
         return database().set_registration(settings.mode, emails, domains)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request, error):
+        if request.url.path.startswith('/api/admin/models'):
+            # Validation errors may contain raw submitted credentials in their input fields.
+            return JSONResponse({'detail': 'Check the model configuration fields.'}, status_code=422)
+        return await request_validation_exception_handler(request, error)
+
+    @app.get('/api/admin/models')
+    def model_settings(request: Request):
+        require_admin(request)
+        return model_service.ModelStore(data_dir).public_settings()
+
+    @app.post('/api/admin/models')
+    def save_model(settings: model_service.ModelRequest, request: Request):
+        require_admin(request)
+        require_same_origin(request)
+        store = model_service.ModelStore(data_dir)
+        try:
+            store.save(settings.kind, settings)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+        return store.public_settings()
+
+    @app.post('/api/admin/models/test')
+    def test_model(settings: model_service.ModelRequest, request: Request):
+        require_admin(request)
+        require_same_origin(request)
+        store = model_service.ModelStore(data_dir)
+        try:
+            config = model_service.validate_config(settings.kind, settings, store.get(settings.kind))
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+        try:
+            model_service.test_connection(settings.kind, config)
+        except Exception:
+            # Provider exceptions can include authorization headers, API keys or complete URLs.
+            raise HTTPException(502, 'Model connection failed. Check the provider, model ID, credentials and service availability.') from None
+        return {'ok': True}
 
     static_root = Path(os.environ.get("OWNCHAT_STATIC_DIR", Path(__file__).parent / "static")).resolve()
 

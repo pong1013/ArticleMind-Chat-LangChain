@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import App from './App';
 
 jest.mock('@react-oauth/google', () => ({
@@ -60,4 +60,89 @@ test('restricted registration offers Google only and explains existing password 
   expect(screen.getByText(/existing accounts can still sign in with their password/i)).toBeInTheDocument();
   fireEvent.click(google);
   expect(screen.getByRole('alert')).toHaveTextContent(/google sign-in failed/i);
+});
+
+test('administrator configures chat and embedding independently with recommended templates', async () => {
+  const models = {
+    chat: null, embedding: null,
+    providers: {
+      chat: [{ id: 'google', label: 'Google Gemini', key_required: true, parameters: ['temperature'] }],
+      embedding: [{ id: 'google', label: 'Google Gemini', key_required: true, parameters: ['dimensions'] }],
+    },
+    templates: [{ id: 'gemini-free', label: 'Gemini free starter', description: 'Free-tier starter',
+      chat: { provider: 'google', model: 'gemini-3.5-flash-lite' },
+      embedding: { provider: 'google', model: 'gemini-embedding-001' } }],
+  };
+  fetch.mockImplementation((path, options) => {
+    if (path === '/api/admin/models' && options?.method === 'POST') {
+      return response({ ...models, chat: { provider: 'google', model: 'gemini-3.5-flash-lite', api_key_set: true, parameters: {} } });
+    }
+    if (path === '/api/admin/models/test') return response({ ok: true });
+    if (path === '/api/admin/models') return response(models);
+    if (path === '/api/admin/registration') return response({ mode: 'closed', emails: [], domains: [] });
+    return response({ initialized: true, authenticated: true, role: 'admin' });
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: /gemini free starter/i }));
+  expect(screen.getByLabelText('Chat model ID')).toHaveValue('gemini-3.5-flash-lite');
+  expect(screen.getByLabelText('Embedding model ID')).toHaveValue('gemini-embedding-001');
+  fireEvent.change(screen.getByLabelText('Chat model API key'), { target: { value: 'dummy-key' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Test chat model' }));
+  expect(await screen.findByText('Chat model connection successful.')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Save chat model' }));
+  expect(await screen.findByText('Chat model saved.')).toBeInTheDocument();
+  expect(screen.getByLabelText('Chat model API key')).toHaveValue('');
+  expect(screen.getByLabelText('Embedding model ID')).toHaveValue('gemini-embedding-001');
+});
+
+
+test('out-of-order model saves preserve both credentials and disable templates until requests finish', async () => {
+  const models = {
+    chat: null, embedding: null,
+    providers: {
+      chat: [{ id: 'google', label: 'Google Gemini', key_required: true, parameters: ['temperature'] }],
+      embedding: [{ id: 'google', label: 'Google Gemini', key_required: true, parameters: ['dimensions'] }],
+    },
+    templates: [{ id: 'gemini-free', label: 'Gemini free starter', description: 'Free-tier starter',
+      chat: { provider: 'google', model: 'gemini-3.5-flash-lite' },
+      embedding: { provider: 'google', model: 'gemini-embedding-001' } }],
+  };
+  const pending = {};
+  fetch.mockImplementation((path, options) => {
+    if (path === '/api/admin/models' && options?.method === 'POST') {
+      return new Promise(resolve => { pending[JSON.parse(options.body).kind] = resolve; });
+    }
+    if (path === '/api/admin/models/test') return new Promise(resolve => { pending.test = resolve; });
+    if (path === '/api/admin/models') return response(models);
+    if (path === '/api/admin/registration') return response({ mode: 'closed', emails: [], domains: [] });
+    return response({ initialized: true, authenticated: true, role: 'admin' });
+  });
+  render(<App />);
+  const template = await screen.findByRole('button', { name: /gemini free starter/i });
+  fireEvent.click(template);
+  fireEvent.change(screen.getByLabelText('Chat model API key'), { target: { value: 'dummy-chat-key' } });
+  fireEvent.change(screen.getByLabelText('Embedding model API key'), { target: { value: 'dummy-embedding-key' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save chat model' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save embedding model' }));
+  expect(template).toBeDisabled();
+  await act(async () => pending.embedding(await response({ ...models, embedding: {
+    provider: 'google', model: 'gemini-embedding-001', api_key_set: true, parameters: {},
+  } })));
+  expect(template).toBeDisabled();
+  await act(async () => pending.chat(await response({ ...models, chat: {
+    provider: 'google', model: 'gemini-3.5-flash-lite', api_key_set: true, parameters: {},
+  } })));
+  expect(screen.getByLabelText('Chat model API key')).toHaveAttribute('placeholder', 'Saved — leave blank to keep');
+  expect(screen.getByLabelText('Embedding model API key')).toHaveAttribute('placeholder', 'Saved — leave blank to keep');
+  expect(template).toBeEnabled();
+  fireEvent.click(template);
+  expect(screen.queryByText('Chat model saved.')).not.toBeInTheDocument();
+  expect(screen.queryByText('Embedding model saved.')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Test chat model' }));
+  expect(template).toBeDisabled();
+  await act(async () => pending.test(await response({ ok: true })));
+  expect(template).toBeEnabled();
+  expect(await screen.findByText('Chat model connection successful.')).toBeInTheDocument();
+  fireEvent.click(template);
+  expect(screen.queryByText('Chat model connection successful.')).not.toBeInTheDocument();
 });
